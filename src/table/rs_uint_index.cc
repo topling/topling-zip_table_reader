@@ -468,9 +468,8 @@ public:
       return size_t(-1);
     }
     // ToplingZipTableOptions.prefixLen <= 16 but there may be more
-    // common prefix after prefixLen, so max cplen may > 16 but must <= 32
-    TERARK_ASSERT_LE(cplen, 32);
-    if (UNLIKELY(!BytesEqualMaxLen32(key.data(), commonPrefixData(), cplen))) {
+    // common prefix after prefixLen, so max cplen may > 16
+    if (UNLIKELY(!BytesEqOptMaxLen32(key.data(), commonPrefixData(), cplen))) {
       return size_t(-1);
     }
     uint64_t findValue = ReadBigEndianUint64(key.data() + cplen, keyLength_);
