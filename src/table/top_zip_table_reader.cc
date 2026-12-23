@@ -51,7 +51,7 @@
 // for isChecksumVerifyEnabled()
 #include <terark/zbs/blob_store_file_header.hpp>
 // third party
-#include <zstd/zstd.h>
+#include <zstd.h>
 
 #if defined(__linux__)
 #include <linux/mman.h>
