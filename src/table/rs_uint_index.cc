@@ -1,3 +1,5 @@
+#include <utility>
+
 #include "co_index.h"
 #include "top_zip_table.h"
 #include <table/top_table_common.h>
@@ -451,7 +453,6 @@ public:
     write(indexSeq_.data(), indexSeq_.mem_size());
   }
   size_t Find(fstring key) const override {
-#if TOPLING_USE_BOUND_PMF
     return FindT<-1>(key);
   }
   template<int CommonPrefixLenFixed>
@@ -461,9 +462,6 @@ public:
     }
     const size_t cplen = CommonPrefixLenFixed != -1
                        ? CommonPrefixLenFixed : commonPrefixLen_;
-#else
-    const size_t cplen = commonPrefixLen_;
-#endif
     if (UNLIKELY(key.size() != cplen + keyLength_)) {
       return size_t(-1);
     }
@@ -472,7 +470,16 @@ public:
     if (UNLIKELY(!BytesEqOptMaxLen32(key.data(), commonPrefixData(), cplen))) {
       return size_t(-1);
     }
-    uint64_t findValue = ReadBigEndianUint64(key.data() + cplen, keyLength_);
+    uint64_t findValue;
+    if constexpr (CommonPrefixLenFixed >= 8) {
+      // The last word is entirely inside the key. Discard any prefix bytes
+      // in it without specializing for a second dimension.
+      ROCKSDB_ASSUME(keyLength_ <= 8);
+      uint64_t word = NATIVE_OF_BIG_ENDIAN(unaligned_load<uint64_t>(key.end() - 8));
+      findValue = keyLength_ == 8 ? word : word & ((uint64_t(1) << (8 * keyLength_)) - 1);
+    } else {
+      findValue = ReadBigEndianUint64(key.data() + cplen, keyLength_);
+    }
     if (UNLIKELY(findValue < minValue_ || findValue > maxValue_)) {
       return size_t(-1);
     }
@@ -483,29 +490,17 @@ public:
     return indexSeq_.rank1(findPos);
   }
 #if TOPLING_USE_BOUND_PMF
-  FastCallFindFunc GetFastCallFindFunc() const override {
-    using terark::ExtractFuncPtr;
-    FastCallFindFunc f;
-    f.m_obj = this;
-    switch (commonPrefixLen_) {
-      default:
-        f.m_func = ExtractFuncPtr<FindFunc>(this, &UintIndex::Find);
-        break;
-#define case_(Len) \
-      case Len: \
-        f.m_func = ExtractFuncPtr<FindFunc>(this, &UintIndex::FindT<Len>); \
-        break
-      case_(0);
-      case_(1);
-      case_(2);
-      case_(3);
-      case_(4);
-      case_(5);
-      case_(6);
-      case_(7);
-      case_(8);
+  template<int... Len>
+  FastCallFindFunc BindFind(std::integer_sequence<int, Len...>) const {
+    using Method = size_t (UintIndex::*)(fstring) const;
+    static constexpr Method methods[] = {&UintIndex::FindT<Len>...};
+    if (commonPrefixLen_ < sizeof...(Len)) {
+      return {this, ExtractFuncPtr<FindFunc>(this, methods[commonPrefixLen_])};
     }
-    return f;
+    return {this, ExtractFuncPtr<FindFunc>(this, &UintIndex::Find)};
+  }
+  FastCallFindFunc GetFastCallFindFunc() const override {
+    return BindFind(std::make_integer_sequence<int, 33>{});
   }
 #endif
   size_t AccurateRank(fstring key) const final {
